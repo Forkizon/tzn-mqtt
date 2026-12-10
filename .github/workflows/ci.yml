@@ -17,6 +17,32 @@ jobs:
       - name: Run tests
         run: cargo test --target x86_64-unknown-linux-gnu
 
+  build-amd64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.75"  # needs to be updated if rust-toolchain.toml is updated
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: cargo build
+        run: |
+          rustup target add x86_64-unknown-linux-musl  # not listed in rust-toolchain.toml
+          cargo build --target x86_64-unknown-linux-musl --release
+
+      - name: Archive binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tzn-mqtt-amd64
+          path: target/x86_64-unknown-linux-musl/release/tzn-mqtt
+
   build-aarch64:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -37,3 +63,95 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+
+      - name: Archive binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tzn-mqtt-aarch64
+          path: target/aarch64-unknown-linux-musl/release/tzn-mqtt
+
+  build-armv7:
+    runs-on: ubuntu-latest
+    env:
+      # musl cross toolchain from Bootlin (https://toolchains.bootlin.com)
+      BOOTLIN_TOOLCHAIN: armv7-eabihf--musl--stable-2025.08-1
+      BOOTLIN_SHA256: 2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.75"  # needs to be updated if rust-toolchain.toml is updated
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Cache cross toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchain
+          key: bootlin-${{ env.BOOTLIN_TOOLCHAIN }}
+
+      - name: Download cross toolchain
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL --retry 5 -o toolchain.tar.xz \
+            "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/$BOOTLIN_TOOLCHAIN.tar.xz"
+          echo "$BOOTLIN_SHA256  toolchain.tar.xz" | sha256sum -c -
+          mkdir -p ~/toolchain
+          tar xf toolchain.tar.xz --strip-components=1 -C ~/toolchain
+          rm toolchain.tar.xz
+
+      - name: Configure cross compiler
+        run: |
+          cc="$HOME/toolchain/bin/arm-buildroot-linux-musleabihf-gcc"
+          echo "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=$cc" >> "$GITHUB_ENV"
+          echo "CC_armv7_unknown_linux_musleabihf=$cc" >> "$GITHUB_ENV"
+
+      - name: cargo build
+        run: cargo build --target armv7-unknown-linux-musleabihf --release
+
+      - name: Archive binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tzn-mqtt-armv7
+          path: target/armv7-unknown-linux-musleabihf/release/tzn-mqtt
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [test, build-amd64, build-aarch64, build-armv7]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history so the short hash is unique across all objects
+
+      - name: Compute release version
+        id: version
+        run: echo "tag=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release assets
+        run: |
+          mkdir dist
+          cp artifacts/tzn-mqtt-amd64/tzn-mqtt dist/tzn-mqtt-amd64
+          cp artifacts/tzn-mqtt-aarch64/tzn-mqtt dist/tzn-mqtt-aarch64
+          cp artifacts/tzn-mqtt-armv7/tzn-mqtt dist/tzn-mqtt-armv7
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
