@@ -37,3 +37,45 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+
+      - name: Archive binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tzn-mqtt-aarch64
+          path: target/aarch64-unknown-linux-musl/release/tzn-mqtt
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [test, build-aarch64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history so the short hash is unique across all objects
+
+      - name: Compute release version
+        id: version
+        run: echo "tag=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release assets
+        run: |
+          mkdir dist
+          cp artifacts/tzn-mqtt-aarch64/tzn-mqtt dist/tzn-mqtt-aarch64
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
