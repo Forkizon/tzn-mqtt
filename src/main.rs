@@ -27,6 +27,12 @@ use utils::{load_cert, load_private_key, parse_payload, read_device_id};
 
 pub(crate) type Result<T> = std::result::Result<T, eyre::Report>;
 
+// musl's own allocator (mallocng) is slow and grows RSS under load; the static
+// musl release builds use mimalloc instead. glibc builds keep the system allocator.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 async fn run() -> Result<()> {
     log::info!(
         "tzn-mqtt ({}; rustc-{}-{})",

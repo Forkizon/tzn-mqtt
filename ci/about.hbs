@@ -1,0 +1,22 @@
+THIRD-PARTY SOFTWARE NOTICES
+
+This binary is statically linked. It contains the Rust crates listed below,
+including the C and assembly code that some of them build (such as aws-lc-sys
+and libmimalloc-sys), and the components listed at the end of this file.
+
+Licenses of the Rust crates:
+{{#each overview}}
+  {{{name}}} ({{id}}): {{count}} crate(s)
+{{/each}}
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{id}})
+
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

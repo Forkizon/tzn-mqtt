@@ -2,128 +2,190 @@ name: Build and Test
 
 on: push
 
+env:
+  CARGO_TERM_COLOR: always
+  # Rust links its own self-contained musl into the musl targets, not the one
+  # of the C toolchain. Rust 1.98 ships musl 1.2.5 (src/ci/docker/scripts/musl.sh
+  # in rust-lang/rust). Update this when rust-toolchain.toml changes; the build
+  # job checks the bundled musl is at least 1.2.5.
+  MUSL_VERSION: 1.2.5
+  CARGO_CYCLONEDX_VERSION: 0.5.10
+  CARGO_ABOUT_VERSION: 0.9.3
+
+# The Rust version comes from rust-toolchain.toml, which rustup picks up
+# automatically.
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.75"  # needs to be updated if rust-toolchain.toml is updated
+      - name: Install Rust toolchain
+        run: rustup toolchain install || rustup show
 
       - name: Run tests
         run: cargo test --target x86_64-unknown-linux-gnu
 
-  build-amd64:
-    runs-on: ubuntu-latest
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          # pie: whether the target links as static-pie. Rust's aarch64 and
+          # armv7 musl targets only link static non-PIE executables; the
+          # check fails if that ever changes, so the expectation is updated.
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            pie: pie
+          # Native build on an arm64 runner with the distribution's musl-gcc.
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            pie: nopie
+          - arch: armv7
+            target: armv7-unknown-linux-musleabihf
+            runner: ubuntu-24.04
+            pie: nopie
+            # musl cross toolchain from Bootlin (https://toolchains.bootlin.com)
+            bootlin_toolchain: armv7-eabihf--musl--stable-2025.08-1
+            bootlin_sha256: 2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
+            cross_prefix: arm-buildroot-linux-musleabihf
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.75"  # needs to be updated if rust-toolchain.toml is updated
-          targets: x86_64-unknown-linux-musl
-
-      - name: Install musl
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: cargo build
+      - name: Install Rust toolchain
         run: |
-          rustup target add x86_64-unknown-linux-musl  # not listed in rust-toolchain.toml
-          cargo build --target x86_64-unknown-linux-musl --release
-
-      - name: Archive binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: tzn-mqtt-amd64
-          path: target/x86_64-unknown-linux-musl/release/tzn-mqtt
-
-  build-aarch64:
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.75"  # needs to be updated if rust-toolchain.toml is updated
-          targets: aarch64-unknown-linux-musl
+          rustup toolchain install || rustup show
+          rustup target add ${{ matrix.target }}  # x86_64 musl is not in rust-toolchain.toml
 
       - name: Install musl
+        if: '!matrix.cross_prefix'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: cargo build
-        run: cargo build --target aarch64-unknown-linux-musl --release
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CC_aarch64_unknown_linux_musl: musl-gcc
-
-      - name: Archive binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: tzn-mqtt-aarch64
-          path: target/aarch64-unknown-linux-musl/release/tzn-mqtt
-
-  build-armv7:
-    runs-on: ubuntu-latest
-    env:
-      # musl cross toolchain from Bootlin (https://toolchains.bootlin.com)
-      BOOTLIN_TOOLCHAIN: armv7-eabihf--musl--stable-2025.08-1
-      BOOTLIN_SHA256: 2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.75"  # needs to be updated if rust-toolchain.toml is updated
-          targets: armv7-unknown-linux-musleabihf
 
       - name: Cache cross toolchain
         id: cache-toolchain
+        if: matrix.bootlin_toolchain
         uses: actions/cache@v4
         with:
           path: ~/toolchain
-          key: bootlin-${{ env.BOOTLIN_TOOLCHAIN }}
+          key: bootlin-${{ matrix.bootlin_toolchain }}
 
       - name: Download cross toolchain
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        if: matrix.bootlin_toolchain && steps.cache-toolchain.outputs.cache-hit != 'true'
         run: |
           curl -fsSL --retry 5 -o toolchain.tar.xz \
-            "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/$BOOTLIN_TOOLCHAIN.tar.xz"
-          echo "$BOOTLIN_SHA256  toolchain.tar.xz" | sha256sum -c -
+            "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/${{ matrix.bootlin_toolchain }}.tar.xz"
+          echo "${{ matrix.bootlin_sha256 }}  toolchain.tar.xz" | sha256sum -c -
           mkdir -p ~/toolchain
           tar xf toolchain.tar.xz --strip-components=1 -C ~/toolchain
           rm toolchain.tar.xz
 
-      - name: Configure cross compiler
+      - name: Configure compilers
         run: |
-          cc="$HOME/toolchain/bin/arm-buildroot-linux-musleabihf-gcc"
-          echo "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=$cc" >> "$GITHUB_ENV"
-          echo "CC_armv7_unknown_linux_musleabihf=$cc" >> "$GITHUB_ENV"
+          target_env="$(echo '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')"
+          target_cc="$(echo '${{ matrix.target }}' | tr '-' '_')"
+          if [ -n "${{ matrix.cross_prefix }}" ]; then
+            cc="$HOME/toolchain/bin/${{ matrix.cross_prefix }}-gcc"
+            objcopy="$HOME/toolchain/bin/${{ matrix.cross_prefix }}-objcopy"
+          else
+            cc=musl-gcc
+            objcopy=objcopy
+          fi
+          {
+            echo "CARGO_TARGET_${target_env}_LINKER=$cc"
+            echo "CC_${target_cc}=$cc"
+            echo "OBJCOPY=$objcopy"
+            # Stack protector for the C code (aws-lc, ring, mimalloc),
+            # explicitly rather than relying on the toolchain's default.
+            echo "CFLAGS_${target_cc}=-fstack-protector-strong"
+          } >> "$GITHUB_ENV"
+
+      - name: Check bundled musl version
+        run: |
+          # statx() first appeared in musl 1.2.5.
+          libc="$(rustc --print sysroot)/lib/rustlib/${{ matrix.target }}/lib/self-contained/libc.a"
+          readelf -sW "$libc" > libc-symbols.txt  # readelf reads any architecture
+          if ! grep -Eq 'FUNC +(GLOBAL|WEAK) +DEFAULT +[0-9]+ statx$' libc-symbols.txt; then
+            echo "::error::musl bundled with Rust is older than 1.2.5 ($libc)"
+            exit 1
+          fi
 
       - name: cargo build
-        run: cargo build --target armv7-unknown-linux-musleabihf --release
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Split debug info
+        run: ci/split-debug.sh "$OBJCOPY" target/${{ matrix.target }}/release/tzn-mqtt out
+
+      - name: Check binary hardening
+        run: ci/check-binary.sh out/tzn-mqtt out/tzn-mqtt.debug ${{ matrix.pie }}
 
       - name: Archive binary
         uses: actions/upload-artifact@v4
         with:
-          name: tzn-mqtt-armv7
-          path: target/armv7-unknown-linux-musleabihf/release/tzn-mqtt
+          name: tzn-mqtt-${{ matrix.arch }}
+          path: |
+            out/tzn-mqtt
+            out/tzn-mqtt.debug
 
-  release:
-    if: github.ref == 'refs/heads/main'
-    needs: [test, build-amd64, build-aarch64, build-armv7]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+  sbom:
+    name: SBOM and license notices
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # same short hash as the package job
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install || rustup show
+
+      - name: Cache SBOM tools
+        id: cache-tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-cyclonedx
+            ~/.cargo/bin/cargo-about
+          key: sbom-tools-cyclonedx-${{ env.CARGO_CYCLONEDX_VERSION }}-about-${{ env.CARGO_ABOUT_VERSION }}
+
+      - name: Install SBOM tools
+        if: steps.cache-tools.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"
+          cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
+
+      - name: Fetch crate sources  # cargo-about reads the license files from them
+        run: cargo fetch --locked
+
+      - name: Generate SBOM and notices
+        run: |
+          mkdir -p out
+          for target in x86_64-unknown-linux-musl armv7-unknown-linux-musleabihf aarch64-unknown-linux-musl; do
+            cargo cyclonedx --format json --spec-version 1.5 --no-build-deps \
+              --target "$target" --override-filename "cdx-$target"
+            python3 ci/sbom.py --target "$target" --version "$(git rev-parse --short HEAD)" \
+              --musl-version "$MUSL_VERSION" \
+              --input "cdx-$target.json" --output "out/sbom-$target.cdx.json"
+            cargo about generate --locked --fail -c ci/about.toml --target "$target" \
+              ci/about.hbs -o "out/notices-$target.txt"
+            cat ci/notices-extra.txt >> "out/notices-$target.txt"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: out/
+
+  package:
+    name: Package
+    needs: [build, sbom]
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -138,17 +200,54 @@ jobs:
         with:
           path: artifacts
 
-      - name: Prepare release assets
+      # One archive per architecture with everything that must match the
+      # binary: debug info, SBOM and third-party notices.
+      - name: Create archives
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           mkdir dist
-          cp artifacts/tzn-mqtt-amd64/tzn-mqtt dist/tzn-mqtt-amd64
-          cp artifacts/tzn-mqtt-aarch64/tzn-mqtt dist/tzn-mqtt-aarch64
-          cp artifacts/tzn-mqtt-armv7/tzn-mqtt dist/tzn-mqtt-armv7
+          for pair in amd64:x86_64-unknown-linux-musl armv7:armv7-unknown-linux-musleabihf aarch64:aarch64-unknown-linux-musl; do
+            arch="${pair%%:*}" target="${pair#*:}"
+            name="tzn-mqtt-$TAG-$arch"
+            mkdir "$name"
+            cp "artifacts/tzn-mqtt-$arch/tzn-mqtt" "artifacts/tzn-mqtt-$arch/tzn-mqtt.debug" "$name/"
+            chmod 755 "$name/tzn-mqtt"
+            cp "artifacts/sbom/sbom-$target.cdx.json" "$name/sbom.cdx.json"
+            cp "artifacts/sbom/notices-$target.txt" "$name/THIRD-PARTY-NOTICES.txt"
+            cp LICENSE "$name/"
+            echo "$TAG" > "$name/VERSION"
+            tar --owner=0 --group=0 --sort=name -czf "dist/$name.tar.gz" "$name"
+            # Bare binary, kept for existing download links.
+            cp "$name/tzn-mqtt" "dist/tzn-mqtt-$arch"
+          done
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [test, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.package.outputs.tag }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber

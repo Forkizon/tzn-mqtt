@@ -1,0 +1,18 @@
+# cargo-about configuration for the third-party notices shipped with release
+# binaries. Where a crate offers a choice (A OR B), the first accepted license
+# in this list is used. A crate under a license not listed here makes
+# `cargo about generate --fail` fail: review the license before adding it.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "ISC",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    "MIT-0",
+    "0BSD",
+]
+# Only what ends up in the binary: no dev or build dependencies.
+ignore-dev-dependencies = true
+ignore-build-dependencies = true

@@ -34,3 +34,12 @@ test_mode = []
 [build-dependencies]
 vergen = { version = "10.1.0", features = ["cargo", "rustc"] }
 vergen-gitcl = "10.1.0"
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+
+# Release builds keep full debug info: CI splits it into a separate .debug file
+# shipped next to the stripped binary, so core dumps and backtraces from the
+# field can still be symbolized.
+[profile.release]
+debug = "full"
